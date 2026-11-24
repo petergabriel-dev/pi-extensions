@@ -16,9 +16,11 @@ function leaseFixture(overrides = {}) {
 	return { ...CURSOR, planId: "plan-1", grantedAt, expiresAt: grantedAt + LEASE_TTL_MS, ...overrides };
 }
 
+// Pi project with a live Pi session this conversation is paired with, no lease: the gated read-only path.
 function tempPiProject() {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cursor-hook-"));
 	fs.mkdirSync(path.join(root, ".pi"), { recursive: true });
+	addLeasePresence(root, { buildLease: null });
 	return root;
 }
 
@@ -38,7 +40,7 @@ function addLeasePresence(root, { paired = true, heartbeatAt = new Date().toISOS
 		startedAt,
 		heartbeatAt,
 		peers: paired ? [{ ...CURSOR, pendingCount: 0, inboundPendingCount: 0 }] : [],
-		buildLease,
+		...(buildLease ? { buildLease } : {}),
 	}), { mode: 0o600 });
 	fs.chmodSync(paths.presence, 0o600);
 	return paths;
@@ -389,6 +391,7 @@ test("home .pi does not mark a project", () => {
 
 		const project = path.join(home, "proj");
 		fs.mkdirSync(path.join(project, ".pi"), { recursive: true });
+		addLeasePresence(project, { buildLease: null });
 		assert.equal(findPiProjectRoot(project), project);
 		assertPermission(run({ event: "preToolUse", cwd: project, tool_name: "Write" }, undefined, env), "deny");
 	} finally {
@@ -402,6 +405,7 @@ test("edit target in a foreign Pi project is denied without its lease", () => {
 	const outside = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cursor-outside-"));
 	const target = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cursor-target-"));
 	fs.mkdirSync(path.join(target, ".pi"), { recursive: true });
+	addLeasePresence(target, { buildLease: null });
 	try {
 		const denied = run({ event: "preToolUse", cwd: outside, conversation_id: CURSOR.id, tool_name: "Edit", tool_input: { path: path.join(target, "note.txt") } });
 		assertPermission(denied, "deny");
@@ -546,6 +550,7 @@ test("relative edit target is checked against every non-Pi root", () => {
 	const plainA = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cursor-plain-"));
 	const plainB = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cursor-plain-"));
 	fs.mkdirSync(path.join(plainB, "proj", ".pi"), { recursive: true });
+	addLeasePresence(path.join(plainB, "proj"), { buildLease: null });
 	try {
 		const denied = cursorCliShape([plainA, plainB], preToolCall("Write", { path: "proj/note.txt", content: "x" }));
 		assertPermission(denied, "deny");

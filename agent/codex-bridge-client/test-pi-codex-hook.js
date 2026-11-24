@@ -144,6 +144,7 @@ withProject("apply_patch into a Pi project from outside or from another project 
 	const other = setupProject();
 	const patch = (...lines) => ({ command: ["*** Begin Patch", ...lines, "*** End Patch", ""].join("\n") });
 	try {
+		addSession(project, "pi-a", [CODEX]);
 		const into = path.join(project, "src", "x.ts");
 		// No lease anywhere: every way of naming a file in the project is denied.
 		assertDeny(hook.decide(pre(outside, "apply_patch", patch(`*** Update File: ${into}`, "@@", "-a", "+b"))), /no Build lease there/, "absolute Update File");
@@ -172,6 +173,7 @@ withProject("apply_patch into a Pi project from outside or from another project 
 
 // --- inside a Pi project without a lease: read-only, deny-unknown
 withProject("no lease: patch, writing shell, unknown, and foreign MCP are denied; reads pass", (cwd) => {
+	addSession(cwd, "pi-a", [CODEX]);
 	assertDeny(hook.decide(pre(cwd, "apply_patch", { command: "*** Begin Patch\n*** Add File: x\n+hi\n*** End Patch" })), /\$pi-build/, "apply_patch");
 	for (const command of ["rm -rf build", "echo hi > f.txt", "git commit -m x", "ls $(pwd)", "cat a; touch b", "npm install", ""]) {
 		assertDeny(hook.decide(pre(cwd, "Bash", { command })), /Read-only shell only/, `Bash ${JSON.stringify(command)}`);
@@ -224,6 +226,7 @@ withProject("absent presence is read-only", (cwd) => {
 
 // --- end-to-end through stdin, as Codex runs it
 withProject("script prints only supported shapes and exits 0", (cwd) => {
+	addSession(cwd, "pi-a", [CODEX]);
 	const run = (input) => spawnSync(process.execPath, [HOOK_PATH], { cwd, input: typeof input === "string" ? input : JSON.stringify(input), encoding: "utf8", timeout: 5_000 });
 	const denied = run(pre(cwd, "apply_patch"));
 	assert.equal(denied.status, 0);

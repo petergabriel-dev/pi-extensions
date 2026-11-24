@@ -11,11 +11,12 @@ const OPENCODE = { harness: "opencode", id: "opencode-session-1" };
 const pluginUrl = pathToFileURL(path.join(__dirname, "pi-opencode-plugin.js")).href;
 let plugin;
 
-function makeProject({ pi = true, lease = false, leaseIdentity = OPENCODE, leaseExpiry = "future" } = {}) {
+// A Pi project defaults to a live Pi session paired with OPENCODE and no lease: the gated read-only path.
+function makeProject({ pi = true, paired = true, lease = false, leaseIdentity = OPENCODE, leaseExpiry = "future" } = {}) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-opencode-plugin-"));
 	if (pi) {
 		fs.mkdirSync(path.join(root, ".pi"), { recursive: true });
-		if (lease) {
+		if (lease || paired) {
 			const paths = bridgeClient.bridgePaths(root, "pi-opencode-session");
 			const dirs = [path.join(root, ".pi", "memory"), paths.root, paths.sessions, paths.namespace, paths.requests, paths.responses, paths.processed];
 			for (const dir of dirs) {
@@ -33,8 +34,8 @@ function makeProject({ pi = true, lease = false, leaseIdentity = OPENCODE, lease
 				pid: process.pid,
 				startedAt: now,
 				heartbeatAt: now,
-				peers: [{ ...leaseIdentity, pendingCount: 0, inboundPendingCount: 0 }],
-				buildLease: { ...leaseIdentity, planId: "plan-1", grantedAt, ...(leaseExpiry === "missing" ? {} : { expiresAt }) },
+				peers: [{ ...(lease ? leaseIdentity : OPENCODE), pendingCount: 0, inboundPendingCount: 0 }],
+				...(lease ? { buildLease: { ...leaseIdentity, planId: "plan-1", grantedAt, ...(leaseExpiry === "missing" ? {} : { expiresAt }) } } : {}),
 			}), { mode: 0o600 });
 			fs.chmodSync(paths.presence, 0o600);
 		}
@@ -187,7 +188,8 @@ async function main() {
 	});
 
 	await test("same-session lease holder hint points at Pi, not the holder", async () => {
-		await withProject({}, async (root) => {
+		// This test writes its own shared presence; a default paired one would double-pair OPENCODE.
+		await withProject({ paired: false }, async (root) => {
 			const paths = bridgeClient.bridgePaths(root, "pi-shared-session");
 			for (const dir of [path.join(root, ".pi", "memory"), paths.root, paths.sessions, paths.namespace, paths.requests, paths.responses, paths.processed]) {
 				fs.mkdirSync(dir, { recursive: true, mode: 0o700 });

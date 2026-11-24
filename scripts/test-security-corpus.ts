@@ -999,10 +999,14 @@ function clearLeaseFixtures(ctx: RunnerContext): void {
 function setupLease(testCase: SecurityCase, column: HarnessColumn, ctx: RunnerContext): void {
 	clearLeaseFixtures(ctx);
 	const state = testCase.lease;
-	if (state === undefined || state === "none") return;
+	if (state === "none") return;
 	const self = harnessIdentity(column);
 	const other = otherHarnessIdentity(column);
 	switch (state) {
+		case undefined:
+			// Default: Pi is live and this session is paired without a lease, so cases exercise the gated read-only path.
+			writePresence(ctx, "pi-security-paired", [self]);
+			return;
 		case "holder-self":
 			writePresence(ctx, "pi-security-lease", [self], makeLease(self));
 			return;

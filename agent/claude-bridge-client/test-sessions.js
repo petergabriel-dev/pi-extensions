@@ -568,6 +568,7 @@ async function main() {
 			console.log("SKIP crash case: sandbox-exec unavailable");
 			return;
 		}
+		addSession(cwd, "pi-paired", [HARNESS]);
 		const scratch = path.join(cwd, "unwritable");
 		fs.mkdirSync(scratch);
 		fs.chmodSync(scratch, 0o500);
@@ -967,6 +968,7 @@ async function main() {
 
 			const project = path.join(home, "proj");
 			fs.mkdirSync(path.join(project, ".pi"), { recursive: true });
+			addSession(project, "pi-home-project", [HARNESS]);
 			const denied = parseReadonlyHook(await runScript("pi-readonly-hook.js", project, { session_id: HARNESS.id, cwd: project, tool_name: "Write", tool_input: { file_path: path.join(project, "note.txt") } }, project, env));
 			assert.equal(denied.hookSpecificOutput.permissionDecision, "deny");
 			assert.ok(denied.systemMessage.includes(`Write is blocked in Pi project ${project}`), denied.systemMessage);
@@ -986,6 +988,7 @@ async function main() {
 		const outside = fs.mkdtempSync(path.join(os.tmpdir(), "pi-outside-"));
 		const target = fs.mkdtempSync(path.join(os.tmpdir(), "pi-target-"));
 		fs.mkdirSync(path.join(target, ".pi"), { recursive: true });
+		addSession(target, "pi-target", [HARNESS]);
 		const run = (tool_name, tool_input) => runScript("pi-readonly-hook.js", outside, {
 			cwd: outside, session_id: HARNESS.id, tool_name, tool_input,
 		}, outside);
@@ -1025,6 +1028,7 @@ async function main() {
 		const other = fs.mkdtempSync(path.join(os.tmpdir(), "pi-other-"));
 		fs.mkdirSync(path.join(target, ".pi"), { recursive: true });
 		fs.mkdirSync(path.join(other, ".pi"), { recursive: true });
+		addSession(other, "pi-other", [HARNESS]);
 		const paths = addSession(target, "pi-target", [HARNESS]);
 		setBuildLease(paths, leaseFixture(HARNESS));
 		try {
