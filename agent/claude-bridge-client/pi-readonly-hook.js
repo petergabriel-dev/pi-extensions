@@ -122,6 +122,10 @@ function seatbeltProfile(projectRoot, scratchDir) {
 		"(allow default)",
 		"(deny network*)",
 		"(deny appleevent-send)",
+		// Signals only within this sandbox: a read-only command must not kill Pi (or any outside process)
+		// to drop its pairing. `(target others)` does not block outside processes; same-sandbox does.
+		"(deny signal)",
+		"(allow signal (target same-sandbox))",
 		"(deny file-write*)",
 		`(allow file-write* (literal ${JSON.stringify(scratch)}))`,
 		`(allow file-write* (subpath ${JSON.stringify(scratch)}))`,

@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const client = require("./pi-bridge-mcp.js");
 const readonlyHook = require("./pi-readonly-hook.js");
 
@@ -326,8 +326,24 @@ async function main() {
 		const wrapped = readonlyHook.wrapBashForSandbox("true", process.cwd());
 		assert.equal(typeof wrapped, "string");
 		assert.match(wrapped, /\(deny appleevent-send\)/);
+		assert.match(wrapped, /\(deny signal\)\n\(allow signal \(target same-sandbox\)\)/);
 		const scratch = /TMPDIR='([^']+)'/.exec(wrapped)?.[1];
 		if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
+
+		// Live: a sandboxed command cannot signal an outside process (stand-in for Pi), but can signal its own child.
+		const outside = spawn("sleep", ["30"], { stdio: "ignore" });
+		try {
+			const probe = readonlyHook.wrapBashForSandbox(`kill -0 ${outside.pid} 2>/dev/null; echo outside=$?; kill -TERM ${outside.pid} 2>/dev/null; sleep 30 & c=$!; kill $c; echo child=$?; wait $c; echo wait=$?`, process.cwd());
+			const result = spawnSync("/bin/bash", ["-c", probe], { encoding: "utf8", timeout: 10_000 });
+			assert.match(result.stdout, /^outside=1$/m, result.stdout + result.stderr);
+			assert.match(result.stdout, /^child=0$/m, result.stdout + result.stderr);
+			assert.match(result.stdout, /^wait=143$/m, result.stdout + result.stderr);
+			assert.doesNotThrow(() => process.kill(outside.pid, 0), "outside process must survive a sandboxed kill");
+			const probeScratch = /TMPDIR='([^']+)'/.exec(probe)?.[1];
+			if (probeScratch) fs.rmSync(probeScratch, { recursive: true, force: true });
+		} finally {
+			outside.kill();
+		}
 	}
 
 	await test("session listing filters stale presence", async (cwd) => {
