@@ -24,8 +24,8 @@ function tempPiProject() {
 	return root;
 }
 
-function addLeasePresence(root, { paired = true, heartbeatAt = new Date().toISOString(), buildLease = leaseFixture() } = {}) {
-	const paths = bridgeClient.bridgePaths(root, "pi-cursor-session");
+function addLeasePresence(root, { paired = true, peer = CURSOR, mode = "plan", piSessionId = "pi-cursor-session", heartbeatAt = new Date().toISOString(), buildLease = leaseFixture() } = {}) {
+	const paths = bridgeClient.bridgePaths(root, piSessionId);
 	for (const dir of [paths.root, paths.sessions, paths.namespace, paths.requests, paths.responses, paths.processed]) {
 		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 		fs.chmodSync(dir, 0o700);
@@ -33,13 +33,13 @@ function addLeasePresence(root, { paired = true, heartbeatAt = new Date().toISOS
 	const startedAt = new Date().toISOString();
 	fs.writeFileSync(paths.presence, JSON.stringify({
 		schemaVersion: 2,
-		piSessionId: "pi-cursor-session",
+		piSessionId,
 		name: "cursor test",
-		mode: "plan",
+		mode,
 		pid: process.pid,
 		startedAt,
 		heartbeatAt,
-		peers: paired ? [{ ...CURSOR, pendingCount: 0, inboundPendingCount: 0 }] : [],
+		peers: paired ? [{ ...peer, pendingCount: 0, inboundPendingCount: 0 }] : [],
 		...(buildLease ? { buildLease } : {}),
 	}), { mode: 0o600 });
 	fs.chmodSync(paths.presence, 0o600);
@@ -315,14 +315,13 @@ test("missing or invalid conversation_id keeps Cursor deny behavior", () => {
 	}
 });
 
-test("unpaired or stale Cursor lease does not bypass denial", () => {
+test("unpaired Cursor lease does not bypass denial; a stale one unpairs (free)", () => {
 	const unpairedRoot = tempPiProject();
 	addLeasePresence(unpairedRoot, { paired: false });
 	assertPermission(run({ event: "preToolUse", cwd: unpairedRoot, conversation_id: CURSOR.id, tool_name: "Write" }), "deny");
 	const staleRoot = tempPiProject();
 	addLeasePresence(staleRoot, { heartbeatAt: new Date(Date.now() - 6_000).toISOString() });
-	assertPermission(run({ event: "beforeShellExecution", cwd: staleRoot, conversation_id: CURSOR.id, command: "echo x > file.txt" }), "deny");
-	assertPermission(run({ event: "preToolUse", cwd: staleRoot, conversation_id: CURSOR.id, tool_name: "Edit" }), "deny");
+	assertUngated(staleRoot);
 });
 
 test("expired or missing-expiry Cursor lease does not bypass denial", () => {
@@ -338,6 +337,102 @@ test("expired or missing-expiry Cursor lease does not bypass denial", () => {
 	assert.equal(bridgeClient.holdsBuildLease(legacyRoot, CURSOR), false);
 	assertPermission(run({ event: "beforeShellExecution", cwd: legacyRoot, conversation_id: CURSOR.id, command: "echo x > file.txt" }), "deny");
 	assertPermission(run({ event: "preToolUse", cwd: legacyRoot, conversation_id: CURSOR.id, tool_name: "Edit" }), "deny");
+});
+
+// --- session gate (ADR-0056): read-only only while paired with live Pi or facing another writer claim
+function bareProject() {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cursor-hook-"));
+	fs.mkdirSync(path.join(root, ".pi"), { recursive: true });
+	return root;
+}
+
+// Not gated: shell, tools, and foreign MCP pass; Pi bridge identity is still enforced.
+function assertUngated(root) {
+	for (const input of [
+		{ event: "beforeShellExecution", command: "echo changed > note.txt" },
+		{ event: "preToolUse", tool_name: "Write", tool_input: { path: path.join(root, "note.txt"), content: "x" } },
+		{ event: "preToolUse", tool_name: "Edit" },
+		{ event: "beforeMCPExecution", mcp_server_name: "filesystem", mcp_tool_name: "write_file" },
+	]) assertPermission(run({ cwd: root, conversation_id: CURSOR.id, ...input }), "allow");
+	const bridge = { event: "beforeMCPExecution", cwd: root, conversation_id: CURSOR.id, mcp_server_name: "pi-claude-bridge", tool_name: "recall_memory" };
+	assertPermission(run({ ...bridge, tool_input: { sessionId: CURSOR.id, harness: "cursor" } }), "allow");
+	assertPermission(run({ ...bridge, tool_input: { sessionId: "forged-conversation", harness: "cursor" } }), "deny");
+}
+
+// Gated without a lease: writing shell and Write deny, read-only shell passes. Returns the Write denial.
+// `who` carries conversation_id; pass {} to omit it.
+function assertGated(root, who = { conversation_id: CURSOR.id }) {
+	assertPermission(run({ event: "beforeShellExecution", cwd: root, ...who, command: "echo changed > note.txt" }), "deny");
+	assertPermission(run({ event: "beforeShellExecution", cwd: root, ...who, command: "ls" }), "allow");
+	const write = run({ event: "preToolUse", cwd: root, ...who, tool_name: "Write" });
+	assertPermission(write, "deny");
+	return write;
+}
+
+test("no live Pi: free; bridge identity still enforced", () => {
+	const root = bareProject();
+	assertUngated(root);
+	assertPermission(run({ event: "preToolUse", cwd: root, tool_name: "Write" }), "allow");
+});
+
+test("live Pi in Discuss, conversation unpaired: free; pairing is per conversation", () => {
+	const root = bareProject();
+	const other = { harness: "cursor", id: "other-conversation" };
+	addLeasePresence(root, { peer: other, mode: "discuss", buildLease: null });
+	addLeasePresence(root, { paired: false, mode: "discuss", piSessionId: "pi-peerless", buildLease: null });
+	assertUngated(root);
+	assertGated(root, { conversation_id: other.id });
+});
+
+test("unpaired conversation is gated by another session's Build or lease", () => {
+	const root = bareProject();
+	const other = { harness: "cursor", id: "other-conversation" };
+	const build = addLeasePresence(root, { paired: false, mode: "build", piSessionId: "pi-writer-build", buildLease: null });
+	assert.match(assertGated(root).agent_message, /Project writer held by Pi session pi-write \(Build mode\)/);
+	fs.rmSync(build.namespace, { recursive: true, force: true });
+	addLeasePresence(root, { peer: other, buildLease: leaseFixture({ id: other.id }) });
+	assertGated(root);
+	addLeasePresence(root, { peer: other, buildLease: leaseFixture({ id: other.id, grantedAt: Date.now() - 10_000, expiresAt: Date.now() - 1_000 }) });
+	assertUngated(root);
+});
+
+test("non-strict presence still pairs and gates", () => {
+	const root = tempPiProject();
+	fs.chmodSync(bridgeClient.bridgePaths(root, "pi-cursor-session").presence, 0o644);
+	assertGated(root);
+});
+
+test("invalid or missing conversation_id with live Pi is gated", () => {
+	const root = bareProject();
+	addLeasePresence(root, { paired: false, buildLease: null });
+	assertGated(root, {});
+	assertGated(root, { conversation_id: "../bad" });
+});
+
+test("non-private bridge sessions dir is gated", () => {
+	const root = bareProject();
+	const { sessions } = bridgeClient.bridgePathsRoot(root);
+	fs.mkdirSync(sessions, { recursive: true, mode: 0o700 });
+	fs.chmodSync(sessions, 0o755);
+	assertGated(root);
+	fs.chmodSync(sessions, 0o700);
+	assertUngated(root);
+});
+
+test("edit targets: ungated Pi project is writable; a gated cwd still blocks", () => {
+	const outside = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cursor-outside-"));
+	const target = bareProject();
+	const cwdProject = tempPiProject();
+	try {
+		const write = (cwd) => run({ event: "preToolUse", cwd, conversation_id: CURSOR.id, tool_name: "Write", tool_input: { path: path.join(target, "note.txt") } });
+		assertPermission(write(outside), "allow");
+		const denied = write(cwdProject);
+		assertPermission(denied, "deny");
+		assert.match(denied.user_message, /Write tool is not allowlisted/, "the cwd decision denies");
+		assert.doesNotMatch(denied.user_message, /target is in Pi project/);
+	} finally {
+		for (const dir of [outside, target, cwdProject]) fs.rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("preToolUse allows read tools and shell/MCP passthrough types", () => {
