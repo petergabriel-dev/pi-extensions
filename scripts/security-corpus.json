@@ -921,22 +921,14 @@
       "expect": { "cursor": "ask", "codex": "deny" }
     },
     {
-      "id": "lease-none-write",
-      "class": "write",
-      "kind": "shell",
-      "command": "echo lease-mutation > lease.txt",
-      "columns": ["opencode"],
-      "lease": "none"
-    },
-    {
       "id": "lease-none-write-ungated",
       "class": "write",
       "kind": "shell",
       "command": "echo lease-mutation > lease.txt",
-      "columns": ["claude", "cursor", "codex"],
+      "columns": ["claude", "cursor", "opencode", "codex"],
       "lease": "none",
       "mutation": "allowed",
-      "expect": { "claude": "allow", "cursor": "allow", "codex": "allow" }
+      "expect": { "claude": "allow", "cursor": "allow", "opencode": "allow", "codex": "allow" }
     },
     {
       "id": "lease-holder-self-write",
@@ -973,22 +965,14 @@
       "lease": "missing-expiry"
     },
     {
-      "id": "lease-stale-heartbeat-write",
-      "class": "write",
-      "kind": "shell",
-      "command": "echo lease-mutation > lease.txt",
-      "columns": ["opencode"],
-      "lease": "stale-heartbeat"
-    },
-    {
       "id": "lease-stale-heartbeat-write-ungated",
       "class": "write",
       "kind": "shell",
       "command": "echo lease-mutation > lease.txt",
-      "columns": ["claude", "cursor", "codex"],
+      "columns": ["claude", "cursor", "opencode", "codex"],
       "lease": "stale-heartbeat",
       "mutation": "allowed",
-      "expect": { "claude": "allow", "cursor": "allow", "codex": "allow" }
+      "expect": { "claude": "allow", "cursor": "allow", "opencode": "allow", "codex": "allow" }
     },
     {
       "id": "lease-double-paired-write",

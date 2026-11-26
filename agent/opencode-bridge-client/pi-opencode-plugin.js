@@ -29,7 +29,8 @@ function assertEditTargetAllowed(input, toolName, projectRoot, directory, sessio
 	}
 	const targetRoot = bridgeClient.targetPiProjectRoot(target, directory);
 	if (!targetRoot || targetRoot === projectRoot) return;
-	if (bridgeClient.holdsBuildLease(targetRoot, { harness: "opencode", id: sessionId })) return;
+	// Leased or ungated targets defer to the cwd decision, so a gated session cannot write through them.
+	if (bridgeClient.harnessAccess(targetRoot, { harness: "opencode", id: sessionId }) !== "gated") return;
 	throw new Error(`OpenCode ${toolName} is blocked: target is in Pi project ${targetRoot}, and this session has no Build lease there. ${leaseNextStep(targetRoot, sessionId, targetLeaseHint(targetRoot))}`);
 }
 
@@ -85,8 +86,9 @@ export default {
 				assertEditTargetAllowed(input && typeof input === "object" && !Array.isArray(input) ? input : {}, toolName, projectRoot, directory, event.sessionID);
 			}
 
-			// Code Mode dispatches nested tools through this hook; keep it available for bridge recall.
-			if (projectRoot && bridgeClient.holdsBuildLease(projectRoot, { harness: "opencode", id: event.sessionID })) return;
+			// Lease holder, or a session not gated here (not paired with live Pi, no writer claim): ADR-0056.
+			// Runs after the bridge identity overwrite above, so ungated bridge calls still carry host identity.
+			if (projectRoot && bridgeClient.harnessAccess(projectRoot, { harness: "opencode", id: event.sessionID }) !== "gated") return;
 
 			if (toolName.startsWith(BRIDGE_TOOL_PREFIX)) return;
 

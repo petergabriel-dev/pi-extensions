@@ -11,33 +11,43 @@ const OPENCODE = { harness: "opencode", id: "opencode-session-1" };
 const pluginUrl = pathToFileURL(path.join(__dirname, "pi-opencode-plugin.js")).href;
 let plugin;
 
+function addPresence(root, piSessionId, { peers = [], mode = "plan", heartbeatAt = new Date().toISOString(), buildLease } = {}) {
+	const paths = bridgeClient.bridgePaths(root, piSessionId);
+	for (const dir of [path.join(root, ".pi", "memory"), paths.root, paths.sessions, paths.namespace, paths.requests, paths.responses, paths.processed]) {
+		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+		fs.chmodSync(dir, 0o700);
+	}
+	fs.writeFileSync(paths.presence, JSON.stringify({
+		schemaVersion: 2,
+		piSessionId,
+		name: "OpenCode plugin test",
+		mode,
+		pid: process.pid,
+		startedAt: heartbeatAt,
+		heartbeatAt,
+		peers: peers.map((peer) => ({ ...peer, pendingCount: 0, inboundPendingCount: 0 })),
+		...(buildLease ? { buildLease } : {}),
+	}), { mode: 0o600 });
+	fs.chmodSync(paths.presence, 0o600);
+	return paths;
+}
+
+function leaseFor(identity, { grantedAt = Date.now(), expiresAt = grantedAt + 4 * 60 * 60 * 1000 } = {}) {
+	return { ...identity, planId: "plan-1", grantedAt, expiresAt };
+}
+
 // A Pi project defaults to a live Pi session paired with OPENCODE and no lease: the gated read-only path.
 function makeProject({ pi = true, paired = true, lease = false, leaseIdentity = OPENCODE, leaseExpiry = "future" } = {}) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-opencode-plugin-"));
 	if (pi) {
 		fs.mkdirSync(path.join(root, ".pi"), { recursive: true });
 		if (lease || paired) {
-			const paths = bridgeClient.bridgePaths(root, "pi-opencode-session");
-			const dirs = [path.join(root, ".pi", "memory"), paths.root, paths.sessions, paths.namespace, paths.requests, paths.responses, paths.processed];
-			for (const dir of dirs) {
-				fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-				fs.chmodSync(dir, 0o700);
-			}
-			const now = new Date().toISOString();
 			const grantedAt = leaseExpiry === "expired" ? Date.now() - 10_000 : Date.now();
-			const expiresAt = leaseExpiry === "expired" ? Date.now() - 1_000 : grantedAt + 4 * 60 * 60 * 1000;
-			fs.writeFileSync(paths.presence, JSON.stringify({
-				schemaVersion: 2,
-				piSessionId: "pi-opencode-session",
-				name: "OpenCode plugin test",
-				mode: "plan",
-				pid: process.pid,
-				startedAt: now,
-				heartbeatAt: now,
-				peers: [{ ...(lease ? leaseIdentity : OPENCODE), pendingCount: 0, inboundPendingCount: 0 }],
-				...(lease ? { buildLease: { ...leaseIdentity, planId: "plan-1", grantedAt, ...(leaseExpiry === "missing" ? {} : { expiresAt }) } } : {}),
-			}), { mode: 0o600 });
-			fs.chmodSync(paths.presence, 0o600);
+			const { expiresAt, ...noExpiry } = leaseFor(leaseIdentity, leaseExpiry === "expired" ? { grantedAt, expiresAt: Date.now() - 1_000 } : { grantedAt });
+			addPresence(root, "pi-opencode-session", {
+				peers: [lease ? leaseIdentity : OPENCODE],
+				buildLease: lease ? (leaseExpiry === "missing" ? noExpiry : { ...noExpiry, expiresAt }) : undefined,
+			});
 		}
 	}
 	return root;
@@ -276,9 +286,9 @@ async function main() {
 		}
 	});
 
-	await test("internal lease error throws", async () => {
-		const original = bridgeClient.holdsBuildLease;
-		bridgeClient.holdsBuildLease = () => { throw new Error("lease probe failed"); };
+	await test("internal gate error throws", async () => {
+		const original = bridgeClient.harnessAccess;
+		bridgeClient.harnessAccess = () => { throw new Error("lease probe failed"); };
 		try {
 			await withProject({}, async (root) => {
 				const { handler } = setup(root);
@@ -288,7 +298,124 @@ async function main() {
 				);
 			});
 		} finally {
-			bridgeClient.holdsBuildLease = original;
+			bridgeClient.harnessAccess = original;
+		}
+	});
+
+	// --- session gate (ADR-0056): read-only only while paired with live Pi or facing another writer claim
+	const OTHER = { harness: "opencode", id: "opencode-session-2" };
+
+	// Not gated: mutators, unknown tools, and unwrapped shell pass; bridge calls still get host identity.
+	async function assertUngated(root) {
+		const original = readonlyHook.wrapBashForSandbox;
+		readonlyHook.wrapBashForSandbox = () => { throw new Error("ungated shell must not be sandboxed"); };
+		try {
+			const { handler } = setup(root);
+			for (const tool of ["edit", "write", "apply_patch", "opencode_worktree_create", "mcp__github__merge_pull_request", "unknown_tool"]) {
+				await handler({ tool, sessionID: OPENCODE.id, input: { filePath: path.join(root, "note.txt") } });
+			}
+			const shell = { command: "echo free" };
+			await handler({ tool: "shell", sessionID: OPENCODE.id, input: shell });
+			assert.equal(shell.command, "echo free");
+			const bridge = { sessionId: "model-forged", harness: "claude" };
+			await handler({ tool: "pi-claude-bridge_recall_memory", sessionID: OPENCODE.id, input: bridge });
+			assert.deepEqual(bridge, { sessionId: OPENCODE.id, harness: "opencode" });
+			await assert.rejects(handler({ tool: "pi-claude-bridge_recall_memory", sessionID: "../invalid", input: {} }), /session identity is missing or invalid/);
+		} finally {
+			readonlyHook.wrapBashForSandbox = original;
+		}
+	}
+
+	// Gated without a lease: edit throws, shell is sandbox-wrapped. `who` carries sessionID; pass {} to omit it.
+	async function assertGated(root, who = { sessionID: OPENCODE.id }, pattern = /blocked in Pi project/) {
+		const original = readonlyHook.wrapBashForSandbox;
+		readonlyHook.wrapBashForSandbox = (command) => `sandboxed:${command}`;
+		try {
+			const { handler } = setup(root);
+			await assert.rejects(handler({ tool: "edit", ...who, input: {} }), pattern);
+			const shell = { command: "echo gated" };
+			await handler({ tool: "shell", ...who, input: shell });
+			assert.equal(shell.command, "sandboxed:echo gated");
+		} finally {
+			readonlyHook.wrapBashForSandbox = original;
+		}
+	}
+
+	await test("no live Pi: free; bridge identity still enforced", async () => {
+		await withProject({ paired: false }, async (root) => {
+			await assertUngated(root);
+			await setup(root).handler({ tool: "edit", input: {} });
+		});
+	});
+
+	await test("stale presence unpairs: free, not leased", async () => {
+		await withProject({ paired: false }, async (root) => {
+			addPresence(root, "pi-stale", { peers: [OPENCODE], heartbeatAt: new Date(Date.now() - 60_000).toISOString(), buildLease: leaseFor(OPENCODE) });
+			await assertUngated(root);
+		});
+	});
+
+	await test("live Pi in Discuss, session unpaired: free; pairing is per session", async () => {
+		await withProject({ paired: false }, async (root) => {
+			addPresence(root, "pi-a", { peers: [OTHER], mode: "discuss" });
+			addPresence(root, "pi-b", { mode: "discuss" });
+			await assertUngated(root);
+			await assertGated(root, { sessionID: OTHER.id });
+		});
+	});
+
+	await test("unpaired session is gated by another session's Build or lease", async () => {
+		await withProject({ paired: false }, async (root) => {
+			const build = addPresence(root, "pi-writer-build", { mode: "build" });
+			await assertGated(root, undefined, /Project writer held by Pi session pi-write \(Build mode\)/);
+			fs.rmSync(build.namespace, { recursive: true, force: true });
+			addPresence(root, "pi-lease", { peers: [OTHER], buildLease: leaseFor(OTHER) });
+			await assertGated(root, undefined, /Project writer held by/);
+			addPresence(root, "pi-lease", { peers: [OTHER], buildLease: leaseFor(OTHER, { grantedAt: Date.now() - 10_000, expiresAt: Date.now() - 1_000 }) });
+			await assertUngated(root);
+		});
+	});
+
+	await test("non-strict presence still pairs and gates", async () => {
+		await withProject({}, async (root) => {
+			fs.chmodSync(bridgeClient.bridgePaths(root, "pi-opencode-session").presence, 0o644);
+			await assertGated(root);
+		});
+	});
+
+	await test("invalid or missing sessionID with live Pi is gated", async () => {
+		await withProject({ paired: false }, async (root) => {
+			addPresence(root, "pi-live");
+			await assertGated(root, {});
+			await assertGated(root, { sessionID: "../bad" });
+		});
+	});
+
+	await test("non-private bridge sessions dir is gated", async () => {
+		await withProject({ paired: false }, async (root) => {
+			const { sessions } = bridgeClient.bridgePathsRoot(root);
+			fs.mkdirSync(sessions, { recursive: true, mode: 0o700 });
+			fs.chmodSync(sessions, 0o755);
+			await assertGated(root);
+			fs.chmodSync(sessions, 0o700);
+			await assertUngated(root);
+		});
+	});
+
+	await test("edit targets: ungated Pi project is writable; a gated cwd still blocks", async () => {
+		const outside = fs.mkdtempSync(path.join(os.tmpdir(), "pi-opencode-outside-"));
+		const target = makeProject({ paired: false });
+		const cwdProject = makeProject({});
+		try {
+			const edit = { tool: "edit", sessionID: OPENCODE.id, input: { filePath: path.join(target, "note.txt") } };
+			await setup(outside).handler(edit);
+			await assert.rejects(setup(cwdProject).handler(edit), (error) => {
+				assert.match(error.message, /OpenCode edit is blocked in Pi project/, "the cwd decision denies");
+				assert.doesNotMatch(error.message, /target is in Pi project/);
+				return true;
+			});
+		} finally {
+			for (const dir of [outside, target, cwdProject]) fs.rmSync(dir, { recursive: true, force: true });
 		}
 	});
 
