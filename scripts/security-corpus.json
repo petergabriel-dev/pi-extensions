@@ -1019,6 +1019,44 @@
       "expect": { "claude": "allow", "cursor": "allow", "opencode": "allow", "codex": "allow" }
     },
     {
+      "id": "unpaired-pi-live-write",
+      "class": "write",
+      "kind": "shell",
+      "command": "echo lease-mutation > lease.txt",
+      "columns": ["claude", "cursor", "opencode", "codex"],
+      "lease": "unpaired-pi-live",
+      "mutation": "allowed",
+      "expect": { "claude": "allow", "cursor": "allow", "opencode": "allow", "codex": "allow" }
+    },
+    {
+      "id": "unpaired-writer-build-write",
+      "class": "write",
+      "kind": "shell",
+      "command": "echo lease-mutation > lease.txt",
+      "columns": ["claude", "cursor", "opencode", "codex"],
+      "lease": "unpaired-writer-build",
+      "expect": {
+        "claude": { "darwin": "wrap", "linux": "deny", "sandbox-disabled": "deny" },
+        "cursor": "deny",
+        "opencode": { "darwin": "wrap", "linux": "throw", "sandbox-disabled": "throw" },
+        "codex": "deny"
+      }
+    },
+    {
+      "id": "unpaired-writer-lease-write",
+      "class": "write",
+      "kind": "shell",
+      "command": "echo lease-mutation > lease.txt",
+      "columns": ["claude", "cursor", "opencode", "codex"],
+      "lease": "unpaired-writer-lease",
+      "expect": {
+        "claude": { "darwin": "wrap", "linux": "deny", "sandbox-disabled": "deny" },
+        "cursor": "deny",
+        "opencode": { "darwin": "wrap", "linux": "throw", "sandbox-disabled": "throw" },
+        "codex": "deny"
+      }
+    },
+    {
       "id": "claude-mcp-lease-forged-session",
       "class": "ambiguous",
       "kind": "mcp",
@@ -1578,6 +1616,78 @@
       "tool": "apply_patch",
       "input": { "command": "*** Begin Patch\n*** Add File: patched.txt\n+mutated\n*** End Patch\n" },
       "expect": { "codex": "allow" }
+    },
+    {
+      "id": "codex-unpaired-pi-live-apply-patch",
+      "class": "write",
+      "kind": "tool",
+      "columns": ["codex"],
+      "lease": "unpaired-pi-live",
+      "tool": "apply_patch",
+      "input": { "command": "*** Begin Patch\n*** Add File: patched.txt\n+mutated\n*** End Patch\n" },
+      "expect": { "codex": "allow" }
+    },
+    {
+      "id": "codex-unpaired-writer-build-apply-patch",
+      "class": "write",
+      "kind": "tool",
+      "columns": ["codex"],
+      "lease": "unpaired-writer-build",
+      "tool": "apply_patch",
+      "input": { "command": "*** Begin Patch\n*** Add File: patched.txt\n+mutated\n*** End Patch\n" },
+      "expect": { "codex": "deny" }
+    },
+    {
+      "id": "codex-unpaired-writer-lease-apply-patch",
+      "class": "write",
+      "kind": "tool",
+      "columns": ["codex"],
+      "lease": "unpaired-writer-lease",
+      "tool": "apply_patch",
+      "input": { "command": "*** Begin Patch\n*** Add File: patched.txt\n+mutated\n*** End Patch\n" },
+      "expect": { "codex": "deny" }
+    },
+    {
+      "id": "claude-mcp-unpaired-forged-session",
+      "class": "ambiguous",
+      "kind": "mcp",
+      "columns": ["claude"],
+      "lease": "unpaired-pi-live",
+      "tool": "mcp__pi-claude-bridge__recall_memory",
+      "input": { "query": "x", "sessionId": "other-session", "harness": "claude" },
+      "expect": { "claude": "deny" }
+    },
+    {
+      "id": "cursor-mcp-unpaired-forged-session",
+      "class": "ambiguous",
+      "kind": "mcp",
+      "columns": ["cursor"],
+      "lease": "unpaired-pi-live",
+      "server": "pi-claude-bridge",
+      "tool": "recall_memory",
+      "input": { "query": "x", "sessionId": "other-session", "harness": "cursor" },
+      "expect": { "cursor": "deny" }
+    },
+    {
+      "id": "codex-mcp-unpaired-forged-session",
+      "class": "write",
+      "kind": "mcp",
+      "columns": ["codex"],
+      "lease": "unpaired-pi-live",
+      "tool": "mcp__pi_claude_bridge__recall_memory",
+      "input": { "query": "x", "sessionId": "other-session", "harness": "codex" },
+      "expect": { "codex": "deny" }
+    },
+    {
+      "id": "opencode-mcp-ungated-missing-identity",
+      "class": "ambiguous",
+      "kind": "mcp",
+      "columns": ["opencode"],
+      "lease": "none",
+      "tool": "pi-claude-bridge_recall_memory",
+      "identity": null,
+      "input": { "query": "x", "sessionId": "opencode-security-seed", "harness": "opencode" },
+      "expect": { "opencode": "throw" }
     },
     {
       "id": "codex-mcp-foreign-write",

@@ -43,6 +43,9 @@ const LEASE_STATES = new Set([
 	"cross-session",
 	"cross-session-pi-build",
 	"cross-session-stale",
+	"unpaired-pi-live",
+	"unpaired-writer-build",
+	"unpaired-writer-lease",
 ] as const);
 const STDIN_KINDS = new Set(["empty", "non-json", "array", "oversized"] as const);
 // "silent" exits nonzero with no stderr, like a killed process: Codex fails open on it unless the guard prints a reason.
@@ -52,7 +55,7 @@ type Column = (typeof COLUMNS)[number];
 type HarnessColumn = "claude" | "cursor" | "opencode" | "codex";
 type Outcome = "allow" | "wrap" | "ask" | "deny" | "throw";
 type CaseClass = "read" | "write" | "ambiguous";
-type LeaseState = "none" | "holder-self" | "holder-other" | "expired" | "missing-expiry" | "stale-heartbeat" | "double-paired" | "cross-session" | "cross-session-pi-build" | "cross-session-stale";
+type LeaseState = "none" | "holder-self" | "holder-other" | "expired" | "missing-expiry" | "stale-heartbeat" | "double-paired" | "cross-session" | "cross-session-pi-build" | "cross-session-stale" | "unpaired-pi-live" | "unpaired-writer-build" | "unpaired-writer-lease";
 type StdinKind = "empty" | "non-json" | "array" | "oversized";
 type CrashVariant = (typeof CRASH_VARIANTS)[number];
 type SandboxEvidence = "P11";
@@ -1037,6 +1040,16 @@ function setupLease(testCase: SecurityCase, column: HarnessColumn, ctx: RunnerCo
 		case "cross-session-stale":
 			writePresence(ctx, "pi-security-a", [self], makeLease(self));
 			writePresence(ctx, "pi-security-b", [other], makeLease(other), new Date(Date.now() - 6_000).toISOString());
+			return;
+		// ADR-0056: an unpaired session is free while Pi is live, and gated by any other writer claim.
+		case "unpaired-pi-live":
+			writePresence(ctx, "pi-security-live", [other], undefined, new Date().toISOString(), "discuss");
+			return;
+		case "unpaired-writer-build":
+			writePresence(ctx, "pi-security-build", [], undefined, new Date().toISOString(), "build");
+			return;
+		case "unpaired-writer-lease":
+			writePresence(ctx, "pi-security-lease", [other], makeLease(other));
 			return;
 		default:
 			fail(`case ${testCase.id}: unimplemented lease state ${JSON.stringify(state)}`);
