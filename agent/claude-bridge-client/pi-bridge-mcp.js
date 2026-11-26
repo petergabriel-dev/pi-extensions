@@ -303,12 +303,13 @@ function holdsBuildLease(projectRoot, identity, now = Date.now()) {
 
 // A bridge dir that exists but is not a private real directory hides live presence from
 // scanSessions; that must read as "cannot tell", not as "no Pi here".
+// Presence lives only under sessions/, which a live Pi creates private (with a private bridge root).
+// No sessions/: nothing can gate, e.g. an old 0755 bridge dir from before sessions/. Otherwise a
+// non-private dir hides presence from scanSessions, so fail closed; so does an unreadable path.
 function bridgeDirsUntrusted(projectRoot) {
 	const paths = bridgePathsRoot(projectRoot);
-	return [paths.root, paths.sessions].some((dir) => {
-		try { fs.lstatSync(dir); } catch { return false; }
-		return !isPrivateDir(dir);
-	});
+	try { fs.lstatSync(paths.sessions); } catch (error) { return error?.code !== "ENOENT" && error?.code !== "ENOTDIR"; }
+	return !isPrivateDir(paths.root) || !isPrivateDir(paths.sessions);
 }
 
 // Harness session gate (ADR-0056), one presence scan, never throws:

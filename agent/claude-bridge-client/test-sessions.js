@@ -535,7 +535,13 @@ async function main() {
 
 	await test("untrusted bridge dirs or unreadable sessions are gated", async (cwd) => {
 		const root = client.bridgePathsRoot(cwd);
-		fs.mkdirSync(root.sessions, { recursive: true, mode: 0o700 });
+		// Old bridge layout (0755 root, no sessions/) from before Pi kept presence there: no presence can exist.
+		fs.mkdirSync(path.join(root.root, "requests"), { recursive: true, mode: 0o755 });
+		fs.chmodSync(root.root, 0o755);
+		assert.equal(client.harnessAccess(cwd, HARNESS), "free", "old bridge layout without sessions/");
+		await assertUngated(cwd);
+		fs.mkdirSync(root.sessions, { mode: 0o700 });
+		fs.chmodSync(root.root, 0o700);
 		fs.chmodSync(root.root, 0o755);
 		assert.equal(client.harnessAccess(cwd, HARNESS), "gated", "non-private bridge root");
 		const edit = parseReadonlyHook(await runScript("pi-readonly-hook.js", cwd, { cwd, session_id: HARNESS.id, tool_name: "Edit", tool_input: {} }));
