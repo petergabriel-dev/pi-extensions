@@ -46,7 +46,7 @@ Install `ccc` separately before using `ccc_search`; verify it with `ccc --versio
 
 ## Build leases
 
-Claude Code, Cursor, OpenCode, and Codex stay read-only in a `.pi` project until you approve a Build lease in Pi:
+Claude Code, Cursor, OpenCode, and Codex are read-only in a `.pi` project only while Pi is directing them: the session is paired with a live Pi session there (for example after `/pi-discuss`), or another Pi session is in Build or holds a lease. Otherwise they use their own permissions, so plain harness use and headless tools such as Open Design work without Pi. A paired session writes once you approve a Build lease in Pi:
 
 1. Save a plan in Pi and keep Pi out of Build mode.
 2. In the harness, run `/pi-build` (`$pi-build` in Codex). The first request stops with `build_lease_pending` and a short id such as `claude:1a2b3c4d`.
@@ -57,6 +57,8 @@ Claude Code, Cursor, OpenCode, and Codex stay read-only in a `.pi` project until
 - The lease also ends when the holder switches to `/pi-discuss` or `/pi-plan`, unpairs, or Pi enters Build, and when the plan is cleared, switched, or completed. Commit before the final task tick, because completing the plan releases the lease.
 - One writer per project: while another live Pi session in the same project is in Build or holds a lease, new requests, approvals, task ticks, `/mode build`, and Pi Build tools other than reads (including starting or steering subagents) are refused with a message naming that session. Release it there with `/build-lease release` or by leaving Build; a session that quits stops counting within about five seconds.
 - Pi Off is not guarded and never takes the writer.
+- Pairing follows Pi: when Pi quits or crashes, its sessions are unpaired within about five seconds. A paired session's shell cannot signal Pi or any other process outside its sandbox.
+- Claude `/pi-*` commands run only when you type them; the model cannot run them on its own.
 - Codex's own sandbox keeps `.git` read-only, so commits from `$pi-build` need Codex approval: accept the desktop prompt, or choose an approval mode with `/permissions` in the CLI. `codex exec` cannot commit.
 - After upgrading the package, rerun `/harness` → **Install / repair** so harness hooks use the current checks.
 

@@ -4,6 +4,26 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- Claude Code, Cursor, OpenCode, and Codex are read-only in a Pi project only while the session is paired with a live Pi session there, or while another Pi session is in Build or holds a Build lease (ADR-0056). Unpaired sessions use the harness's own permissions, so plain harness use and headless tools such as Open Design can write in Pi projects without Pi. Paired sessions keep the read-only, sandbox, and Build lease rules unchanged, and one writer per project still applies.
+- Claude `pi-discuss`, `pi-plan`, `pi-build`, and `pi-review` commands set `disable-model-invocation: true`: you can type them, but the model cannot run them on its own and pair itself with Pi.
+- The security corpus defaults to a paired session with no lease and adds unpaired and writer-claim states for all four harnesses.
+
+### Security
+
+- The read-only Seatbelt profile used by Claude Code and OpenCode now denies signals to processes outside the sandbox, so a paired session's shell cannot kill Pi to drop its pairing.
+- An unpaired harness agent in a Pi project is now governed only by the harness's own permissions, as in any other repository. Pairing follows Pi liveness: when Pi quits or crashes, a formerly paired session can write within about five seconds.
+
+### Known issues
+
+- Shell commands from a session whose working directory is outside a Pi project are not checked against that project's writer, so they can write during another session's Build (ADR-0045 F11).
+- Claude hook denials reach the model and headless clients only as "Blocked by hook".
+
+### Upgrade
+
+- Installed hooks, the OpenCode plugin, and Claude commands point at the package path, so the change applies once the package is updated; restart Pi and open harness sessions (OpenCode loads its plugin at startup), then run `/harness` → Install / repair as after any upgrade. Until you upgrade, every `.pi` project stays read-only for harnesses.
+
 ## [0.15.1] - 2026-11-16
 
 ### Security
