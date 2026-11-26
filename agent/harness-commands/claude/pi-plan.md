@@ -1,3 +1,7 @@
+---
+disable-model-invocation: true
+---
+
 # /pi-plan — Pi Plan
 
 ## Pi-project branch (preferred)

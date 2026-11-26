@@ -1,3 +1,7 @@
+---
+disable-model-invocation: true
+---
+
 # /pi-review — Pi Review
 
 Use this command to review ticked tasks from a Pi saved plan against the evidence Pi recorded. You review; you never change the implementation.
