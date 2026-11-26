@@ -27,7 +27,7 @@ function setupProject() {
 	return cwd;
 }
 
-function addSession(cwd, piSessionId, peers, { heartbeatAt = new Date().toISOString(), buildLease } = {}) {
+function addSession(cwd, piSessionId, peers, { heartbeatAt = new Date().toISOString(), buildLease, mode = "plan" } = {}) {
 	const paths = client.bridgePaths(cwd, piSessionId);
 	for (const dir of [path.join(cwd, ".pi", "memory", "bridge"), paths.sessions, paths.namespace, paths.requests, paths.responses, paths.processed]) {
 		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -37,7 +37,7 @@ function addSession(cwd, piSessionId, peers, { heartbeatAt = new Date().toISOStr
 		schemaVersion: 2,
 		piSessionId,
 		name: `name-${piSessionId}`,
-		mode: "plan",
+		mode,
 		pid: process.pid,
 		startedAt: new Date(Date.now() - 60_000).toISOString(),
 		heartbeatAt,
@@ -215,13 +215,87 @@ withProject("expired lease is read-only", (cwd) => {
 	assertDeny(hook.decide(pre(cwd, "apply_patch")), /blocked/, "expired lease");
 });
 
-withProject("stale presence is read-only", (cwd) => {
-	addSession(cwd, "pi-a", [CODEX], { heartbeatAt: new Date(Date.now() - 60_000).toISOString(), buildLease: lease(CODEX) });
-	assertDeny(hook.decide(pre(cwd, "apply_patch")), /blocked/, "stale heartbeat");
+// --- session gate (ADR-0056): read-only only while paired with live Pi or facing another writer claim
+const patchInto = (dir) => ({ command: `*** Begin Patch\n*** Add File: ${path.join(dir, "note.txt")}\n+x\n*** End Patch\n` });
+
+// Not gated: every tool passes unchanged, but bridge identity is still enforced.
+function assertUngated(cwd, label) {
+	for (const [tool, input] of [["apply_patch", patchInto(cwd)], ["Bash", { command: "rm -rf build" }], ["mcp__github__create_issue", {}], ["some_future_tool", {}]]) {
+		assert.equal(hook.decide(pre(cwd, tool, input)), null, `${label}: ${tool}`);
+	}
+	assertDeny(hook.decide(pre(cwd, `${hook.BRIDGE_MCP_PREFIX}recall_memory`, { sessionId: OTHER_SID })), /does not match/, `${label}: forged bridge sessionId`);
+}
+
+// Gated without a lease: patches and writing shell are denied, read-only shell passes.
+function assertGated(cwd, label, pattern = /blocked/) {
+	assertDeny(hook.decide(pre(cwd, "apply_patch", patchInto(cwd))), pattern, `${label}: apply_patch`);
+	assertDeny(hook.decide(pre(cwd, "Bash", { command: "rm -rf build" })), /Read-only shell only/, `${label}: writing Bash`);
+	assert.equal(hook.decide(pre(cwd, "Bash", { command: "ls" })), null, `${label}: read-only Bash`);
+}
+
+withProject("no live Pi: free; bridge identity still enforced", (cwd) => {
+	assertUngated(cwd, "no presence");
+	assert.equal(hook.decide(withoutSession(pre(cwd, "apply_patch", patchInto(cwd)))), null, "missing session_id without live Pi");
 });
 
-withProject("absent presence is read-only", (cwd) => {
-	assertDeny(hook.decide(pre(cwd, "apply_patch")), /blocked/, "no bridge presence");
+withProject("stale presence unpairs: free, not leased", (cwd) => {
+	addSession(cwd, "pi-a", [CODEX], { heartbeatAt: new Date(Date.now() - 60_000).toISOString(), buildLease: lease(CODEX) });
+	assertUngated(cwd, "stale heartbeat");
+});
+
+withProject("live Pi in Discuss, session unpaired: free; pairing is per session", (cwd) => {
+	addSession(cwd, "pi-a", [{ harness: "codex", id: OTHER_SID }], { mode: "discuss" });
+	addSession(cwd, "pi-b", [], { mode: "discuss" });
+	assertUngated(cwd, "unpaired");
+	assertDeny(hook.decide(pre(cwd, "apply_patch", patchInto(cwd), OTHER_SID)), /blocked/, "the paired session is gated");
+});
+
+withProject("unpaired session is gated by another session's Build or lease", (cwd) => {
+	const other = { harness: "codex", id: OTHER_SID };
+	addSession(cwd, "pi-build", [], { mode: "build" });
+	assertGated(cwd, "other session in Build", /Project writer held by Pi session/);
+	fs.rmSync(client.bridgePaths(cwd, "pi-build").namespace, { recursive: true, force: true });
+	addSession(cwd, "pi-lease", [other], { buildLease: lease(other) });
+	assertGated(cwd, "other peer holds a lease", /Project writer held by/);
+	const grantedAt = Date.now() - LEASE_TTL_MS - 1_000;
+	addSession(cwd, "pi-lease", [other], { buildLease: lease(other, { grantedAt, expiresAt: grantedAt + LEASE_TTL_MS }) });
+	assertUngated(cwd, "expired lease is no writer claim");
+});
+
+withProject("non-strict presence still pairs and gates", (cwd) => {
+	addSession(cwd, "pi-a", [CODEX]);
+	fs.chmodSync(client.bridgePaths(cwd, "pi-a").presence, 0o644);
+	assertGated(cwd, "non-strict presence");
+});
+
+withProject("invalid or missing session_id with live Pi is gated", (cwd) => {
+	addSession(cwd, "pi-a", []);
+	assertDeny(hook.decide(pre(cwd, "apply_patch", patchInto(cwd), "../bad")), /blocked/, "invalid session_id");
+	assertDeny(hook.decide(withoutSession(pre(cwd, "apply_patch", patchInto(cwd)))), /blocked/, "missing session_id");
+});
+
+withProject("non-private bridge sessions dir is gated", (cwd) => {
+	const root = client.bridgePathsRoot(cwd);
+	fs.mkdirSync(root.sessions, { recursive: true, mode: 0o700 });
+	fs.chmodSync(root.sessions, 0o755);
+	assertGated(cwd, "non-private sessions dir");
+	fs.chmodSync(root.sessions, 0o700);
+	assertUngated(cwd, "private and empty");
+});
+
+withProject("patch targets: ungated Pi project is writable; a gated cwd still blocks", (cwd) => {
+	const outside = outsideDir();
+	const target = setupProject();
+	try {
+		assert.equal(hook.decide(pre(outside, "apply_patch", patchInto(target))), null, "target Pi project without live Pi");
+		addSession(cwd, "pi-a", [CODEX]);
+		const denied = hook.decide(pre(cwd, "apply_patch", patchInto(target)));
+		assertDeny(denied, null, "paired in cwd project, ungated target");
+		assert.ok(denied.hookSpecificOutput.permissionDecisionReason.startsWith(`apply_patch is blocked in Pi project ${cwd}.`), denied.hookSpecificOutput.permissionDecisionReason);
+	} finally {
+		fs.rmSync(outside, { recursive: true, force: true });
+		fs.rmSync(target, { recursive: true, force: true });
+	}
 });
 
 // --- end-to-end through stdin, as Codex runs it

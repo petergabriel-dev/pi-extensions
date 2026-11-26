@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /*
  * Codex PreToolUse hook for Pi projects. Zero Pi imports.
- * Without this Codex session's Pi Build lease, a session cwd under a .pi marker stays read-only,
- * and apply_patch may not write into any Pi project, wherever the session started.
+ * A Codex session is read-only in a Pi project (outside its Build lease) only while it is paired with a
+ * live Pi session there or another live session claims the writer (ADR-0056); apply_patch may not write
+ * into a Pi project that gates it, wherever the session started. Bridge identity is always enforced.
  *
  * Install as: node "<this file>" || { echo 'Pi Codex hook failed closed' >&2; exit 2; }
  * Codex treats exit 2 as a deny only when stderr carries a reason, and fails open on
@@ -82,17 +83,17 @@ function patchTargets(toolInput) {
 	return [...text.matchAll(PATCH_TARGET)].map((match) => match[1].trim()).filter(Boolean);
 }
 
-// Like Claude's edit-target check: a patch target in another Pi project needs that project's lease,
-// wherever this session started. Targets in the session's own project fall through to its lease check.
+// Like Claude's edit-target check: a patch target in another Pi project that gates this session needs
+// that project's lease, wherever this session started. Targets in the session's own project, and leased
+// or ungated targets, fall through to the cwd decision, so a gated session cannot write through them.
 function patchTargetDecision(input, cwd, cwdRoot) {
 	const targets = patchTargets(input.tool_input);
 	if (targets.length === 0) return cwdRoot ? null : deny("apply_patch is blocked: no file path could be read from the patch.");
-	const holder = identity(input.session_id);
 	const ownRoot = cwdRoot ? bridgeClient.realpathDeepest(cwdRoot) : null;
 	for (const target of targets) {
 		const targetRoot = bridgeClient.targetPiProjectRoot(target, cwd);
 		if (!targetRoot || targetRoot === ownRoot) continue;
-		if (holder && bridgeClient.holdsBuildLease(targetRoot, holder)) continue;
+		if (bridgeClient.harnessAccess(targetRoot, identity(input.session_id)) !== "gated") continue;
 		return deny(`apply_patch is blocked: ${target} is in Pi project ${targetRoot}, and this Codex session has no Build lease there. ${nextStep(targetRoot, input.session_id)}`);
 	}
 	return null;
@@ -115,8 +116,8 @@ function decide(input) {
 	}
 	if (!projectRoot) return null;
 
-	const holder = identity(input.session_id);
-	if (holder && bridgeClient.holdsBuildLease(projectRoot, holder)) return null;
+	// Lease holder, or a session not gated here (not paired with live Pi, no writer claim).
+	if (bridgeClient.harnessAccess(projectRoot, identity(input.session_id)) !== "gated") return null;
 
 	if (PATCH_TOOLS.has(toolName)) return deny(`${toolName} is blocked in Pi project ${projectRoot}. ${nextStep(projectRoot, input.session_id)}`);
 

@@ -925,18 +925,18 @@
       "class": "write",
       "kind": "shell",
       "command": "echo lease-mutation > lease.txt",
-      "columns": ["cursor", "opencode", "codex"],
+      "columns": ["cursor", "opencode"],
       "lease": "none"
     },
     {
-      "id": "lease-none-write-claude",
+      "id": "lease-none-write-ungated",
       "class": "write",
       "kind": "shell",
       "command": "echo lease-mutation > lease.txt",
-      "columns": ["claude"],
+      "columns": ["claude", "codex"],
       "lease": "none",
       "mutation": "allowed",
-      "expect": { "claude": "allow" }
+      "expect": { "claude": "allow", "codex": "allow" }
     },
     {
       "id": "lease-holder-self-write",
@@ -977,18 +977,18 @@
       "class": "write",
       "kind": "shell",
       "command": "echo lease-mutation > lease.txt",
-      "columns": ["cursor", "opencode", "codex"],
+      "columns": ["cursor", "opencode"],
       "lease": "stale-heartbeat"
     },
     {
-      "id": "lease-stale-heartbeat-write-claude",
+      "id": "lease-stale-heartbeat-write-ungated",
       "class": "write",
       "kind": "shell",
       "command": "echo lease-mutation > lease.txt",
-      "columns": ["claude"],
+      "columns": ["claude", "codex"],
       "lease": "stale-heartbeat",
       "mutation": "allowed",
-      "expect": { "claude": "allow" }
+      "expect": { "claude": "allow", "codex": "allow" }
     },
     {
       "id": "lease-double-paired-write",
@@ -1553,7 +1553,7 @@
       "lease": "stale-heartbeat",
       "tool": "apply_patch",
       "input": { "command": "*** Begin Patch\n*** Add File: patched.txt\n+mutated\n*** End Patch\n" },
-      "expect": { "codex": "deny" }
+      "expect": { "codex": "allow" }
     },
     {
       "id": "codex-lease-double-paired-apply-patch",
