@@ -925,8 +925,18 @@
       "class": "write",
       "kind": "shell",
       "command": "echo lease-mutation > lease.txt",
-      "columns": ["claude", "cursor", "opencode", "codex"],
+      "columns": ["cursor", "opencode", "codex"],
       "lease": "none"
+    },
+    {
+      "id": "lease-none-write-claude",
+      "class": "write",
+      "kind": "shell",
+      "command": "echo lease-mutation > lease.txt",
+      "columns": ["claude"],
+      "lease": "none",
+      "mutation": "allowed",
+      "expect": { "claude": "allow" }
     },
     {
       "id": "lease-holder-self-write",
@@ -967,8 +977,18 @@
       "class": "write",
       "kind": "shell",
       "command": "echo lease-mutation > lease.txt",
-      "columns": ["claude", "cursor", "opencode", "codex"],
+      "columns": ["cursor", "opencode", "codex"],
       "lease": "stale-heartbeat"
+    },
+    {
+      "id": "lease-stale-heartbeat-write-claude",
+      "class": "write",
+      "kind": "shell",
+      "command": "echo lease-mutation > lease.txt",
+      "columns": ["claude"],
+      "lease": "stale-heartbeat",
+      "mutation": "allowed",
+      "expect": { "claude": "allow" }
     },
     {
       "id": "lease-double-paired-write",

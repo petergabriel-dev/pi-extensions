@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /*
  * Claude Code PreToolUse hook for Pi projects.
- * Zero Pi imports. Enforces read-only in any cwd with .pi ancestor.
+ * Zero Pi imports. In a cwd with a .pi ancestor, a session is read-only (outside its Build lease)
+ * only while it is paired with a live Pi session there or another live session claims the writer;
+ * otherwise Claude Code's own permissions apply (ADR-0056). Bridge identity is always enforced.
  */
 
 const fs = require("node:fs");
@@ -184,7 +186,10 @@ function editTargetDecision(input, toolName, cwdRoot) {
 	const targetRoot = bridgeClient.targetPiProjectRoot(target, hookCwd(input));
 	if (!targetRoot) return null;
 	if (cwdRoot && bridgeClient.realpathDeepest(cwdRoot) === targetRoot) return null;
-	if (bridgeClient.holdsBuildLease(targetRoot, { harness: "claude", id: input.session_id })) return {};
+	const access = bridgeClient.harnessAccess(targetRoot, { harness: "claude", id: input.session_id });
+	if (access === "lease") return {};
+	// An ungated target defers to the cwd decision, so a gated session still cannot write through it.
+	if (access === "free") return null;
 	return deny(`${toolName} is blocked: target is in Pi project ${targetRoot}, and this session has no Build lease there. ${nextStep(targetRoot, input.session_id, leaseHint(targetRoot))}`);
 }
 
@@ -216,12 +221,11 @@ function main() {
 		return;
 	}
 
-	try {
-		if (bridgeClient.holdsBuildLease(projectRoot, { harness: "claude", id: input.session_id })) {
-			console.log(JSON.stringify(allow()));
-			return;
-		}
-	} catch {}
+	// Lease holder, or a session not gated here (not paired with live Pi, no writer claim).
+	if (bridgeClient.harnessAccess(projectRoot, { harness: "claude", id: input.session_id }) !== "gated") {
+		console.log(JSON.stringify(allow()));
+		return;
+	}
 
 	if (MUTATION_TOOLS.has(toolName)) {
 		console.log(JSON.stringify(deny(`${toolName} is blocked in Pi project ${projectRoot}. ${nextStep(projectRoot, input.session_id, "Switch to Pi /mode build for mutations.")}`)));

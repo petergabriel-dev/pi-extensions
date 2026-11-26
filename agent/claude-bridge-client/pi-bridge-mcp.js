@@ -174,13 +174,14 @@ function resolveProjectRoot(cwd = process.cwd()) {
 // bridge dirs and a 0600 presence file. Pairing and holder identity use strict
 // entries only; writer-claim counting uses every entry so a session with drifted
 // permissions but fresh presence still counts (fail closed).
-function scanSessions(projectRoot, now = Date.now()) {
+// failClosed rethrows a sessions-directory read error instead of reporting no sessions.
+function scanSessions(projectRoot, now = Date.now(), { failClosed = false } = {}) {
 	const piDir = path.join(projectRoot, ".pi");
 	const memoryDir = path.join(piDir, "memory");
 	const paths = bridgePathsRoot(projectRoot);
 	if (!isDir(piDir) || !isDir(memoryDir) || !isPrivateDir(paths.root) || !isPrivateDir(paths.sessions)) return [];
 	let ids;
-	try { ids = fs.readdirSync(paths.sessions); } catch { return []; }
+	try { ids = fs.readdirSync(paths.sessions); } catch (error) { if (failClosed) throw error; return []; }
 	const result = [];
 	for (const id of ids) {
 		if (!isSafeId(id)) continue;
@@ -274,21 +275,60 @@ function writerConflictHint(projectRoot, identity, now = Date.now()) {
 	}
 }
 
+function isLeaseIdentity(identity) {
+	return Boolean(identity) && typeof identity === "object" && !Array.isArray(identity)
+		&& BUILD_LEASE_HARNESSES.has(identity.harness) && isSafeId(identity.id);
+}
+
+// Lease check over one scan: exactly one strict paired session, no other writer claim, unexpired matching lease.
+function leaseHeld(sessions, identity, now) {
+	const paired = pairedWith(sessions, identity);
+	if (paired.length !== 1) return false;
+	if (hasOtherWriterClaim(sessions, paired[0].id, now)) return false;
+	const lease = paired[0].presence.buildLease;
+	return Boolean(lease
+		&& lease.harness === identity.harness
+		&& lease.id === identity.id
+		&& now < lease.expiresAt);
+}
+
 function holdsBuildLease(projectRoot, identity, now = Date.now()) {
 	try {
-		if (!identity || typeof identity !== "object" || Array.isArray(identity)
-			|| !BUILD_LEASE_HARNESSES.has(identity.harness) || !isSafeId(identity.id)) return false;
-		const sessions = scanSessions(projectRoot, now);
-		const paired = pairedWith(sessions, identity);
-		if (paired.length !== 1) return false;
-		if (hasOtherWriterClaim(sessions, paired[0].id, now)) return false;
-		const lease = paired[0].presence.buildLease;
-		return Boolean(lease
-			&& lease.harness === identity.harness
-			&& lease.id === identity.id
-			&& now < lease.expiresAt);
+		if (!isLeaseIdentity(identity)) return false;
+		return leaseHeld(scanSessions(projectRoot, now), identity, now);
 	} catch {
 		return false;
+	}
+}
+
+// A bridge dir that exists but is not a private real directory hides live presence from
+// scanSessions; that must read as "cannot tell", not as "no Pi here".
+function bridgeDirsUntrusted(projectRoot) {
+	const paths = bridgePathsRoot(projectRoot);
+	return [paths.root, paths.sessions].some((dir) => {
+		try { fs.lstatSync(dir); } catch { return false; }
+		return !isPrivateDir(dir);
+	});
+}
+
+// Harness session gate (ADR-0056), one presence scan, never throws:
+// - "lease": this session holds the project's Build lease.
+// - "gated": read-only. The session is paired with a live Pi session here, another live
+//   session claims the writer, the host identity is unusable while Pi is live, or bridge
+//   state cannot be read or trusted.
+// - "free": no live pairing or writer claim, so the harness runs under its own permissions.
+// Pairing here counts non-strict presences too: drifted or forged presence can only add gating.
+function harnessAccess(projectRoot, identity, now = Date.now()) {
+	try {
+		if (bridgeDirsUntrusted(projectRoot)) return "gated";
+		const sessions = scanSessions(projectRoot, now, { failClosed: true });
+		if (sessions.length === 0) return "free";
+		if (!isLeaseIdentity(identity)) return "gated";
+		if (leaseHeld(sessions, identity, now)) return "lease";
+		const paired = sessions.some(({ presence }) => presence.peers.some((peer) => peerMatches(peer, identity)));
+		return paired || sessions.some(({ presence }) => isWriterClaim(presence, now)) ? "gated" : "free";
+	} catch {
+		return "gated";
 	}
 }
 
@@ -789,6 +829,7 @@ module.exports = {
 	findPairedLiveSessions,
 	findPiProjectRoot,
 	formatPeerBlock,
+	harnessAccess,
 	hasOtherWriterClaim,
 	holdsBuildLease,
 	writerConflictHint,

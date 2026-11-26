@@ -274,6 +274,26 @@ async function assertReadOnlyFallback(cwd) {
 	assert.deepEqual(read, {});
 }
 
+// Not gated: every tool passes unchanged (Bash unwrapped), but bridge identity is still enforced.
+async function assertUngated(cwd) {
+	for (const [tool_name, tool_input] of [
+		["Edit", {}],
+		["Write", { file_path: path.join(cwd, "note.txt") }],
+		["Bash", { command: "echo free" }],
+		["Bash", { command: "echo free", dangerouslyDisableSandbox: true }],
+		["apply_patch", {}],
+		["mcp__github__merge_pull_request", {}],
+		["Read", {}],
+	]) {
+		const output = parseReadonlyHook(await runScript("pi-readonly-hook.js", cwd, { cwd, session_id: HARNESS.id, tool_name, tool_input }));
+		assert.deepEqual(output, {}, `${tool_name} must pass when ungated`);
+	}
+	const forged = parseReadonlyHook(await runScript("pi-readonly-hook.js", cwd, {
+		cwd, session_id: HARNESS.id, tool_name: "mcp__pi-claude-bridge__recall_memory", tool_input: { sessionId: "other-session" },
+	}));
+	assert.equal(forged.hookSpecificOutput.permissionDecision, "deny", "forged bridge identity denied when ungated");
+}
+
 async function waitFor(fn, timeoutMs = 1_000) {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
@@ -442,12 +462,121 @@ async function main() {
 		assert.deepEqual(fs.readdirSync(paths.requests), []);
 	}, noResponder);
 
-	await test("stale paired heartbeat does not bypass read-only", async (cwd) => {
+	await test("stale paired heartbeat unpairs: the session is free, not leased", async (cwd) => {
 		const paths = addSession(cwd, "pi-lease-stale", [HARNESS], new Date(Date.now() - 6_000).toISOString());
 		setBuildLease(paths, { harness: "claude", id: HARNESS.id, planId: "plan-1", grantedAt: Date.now() });
 		assert.equal(client.holdsBuildLease(cwd, HARNESS), false);
-		await assertReadOnlyFallback(cwd);
+		assert.equal(client.harnessAccess(cwd, HARNESS), "free");
+		await assertUngated(cwd);
 		assert.deepEqual(fs.readdirSync(paths.requests), []);
+	}, noResponder);
+
+	await test("no live Pi: session is free; bridge identity still enforced", async (cwd) => {
+		assert.equal(client.harnessAccess(cwd, HARNESS), "free");
+		assert.equal(client.harnessAccess(cwd, null), "free", "no live Pi: nothing to pair with");
+		await assertUngated(cwd);
+		const noId = parseReadonlyHook(await runScript("pi-readonly-hook.js", cwd, { cwd, tool_name: "Edit", tool_input: {} }));
+		assert.deepEqual(noId, {}, "missing session_id without live Pi is free");
+	}, noResponder);
+
+	await test("live Pi in Discuss, session unpaired: free", async (cwd) => {
+		const paths = addSession(cwd, "pi-discuss", [OPENCODE]);
+		patchPresence(paths, { mode: "discuss" });
+		assert.equal(client.harnessAccess(cwd, HARNESS), "free");
+		await assertUngated(cwd);
+		touchPresence(paths);
+		addSession(cwd, "pi-empty", []);
+		assert.equal(client.harnessAccess(cwd, HARNESS), "free", "peerless live session");
+	}, noResponder);
+
+	await test("unpaired session is gated by another session's Build or lease", async (cwd) => {
+		const build = addSession(cwd, "pi-writer-build", []);
+		patchPresence(build, { mode: "build" });
+		assert.equal(client.harnessAccess(cwd, HARNESS), "gated");
+		await assertReadOnlyFallback(cwd);
+		const edit = parseReadonlyHook(await runScript("pi-readonly-hook.js", cwd, { cwd, session_id: HARNESS.id, tool_name: "Write", tool_input: { file_path: path.join(cwd, "x") } }));
+		assert.match(edit.systemMessage, /Project writer held by Pi session pi-write \(Build mode\)/);
+		fs.rmSync(build.namespace, { recursive: true, force: true });
+
+		const leased = addSession(cwd, "pi-writer-lease", [OPENCODE]);
+		setBuildLease(leased, leaseFixture(OPENCODE));
+		assert.equal(client.harnessAccess(cwd, HARNESS), "gated");
+		await assertReadOnlyFallback(cwd);
+		touchPresence(leased);
+		setBuildLease(leased, leaseFixture(OPENCODE, { grantedAt: Date.now() - 10_000, expiresAt: Date.now() - 1_000 }));
+		assert.equal(client.harnessAccess(cwd, HARNESS), "free", "expired lease is no writer claim");
+	}, noResponder);
+
+	await test("paired session is gated; lease holder gets lease", async (cwd) => {
+		const paths = addSession(cwd, "pi-paired", [HARNESS]);
+		assert.equal(client.harnessAccess(cwd, HARNESS), "gated");
+		assert.equal(client.harnessAccess(cwd, OPENCODE), "free", "pairing is per session");
+		setBuildLease(paths, leaseFixture(HARNESS));
+		assert.equal(client.harnessAccess(cwd, HARNESS), "lease");
+		assert.equal(client.harnessAccess(cwd, OPENCODE), "gated", "another session's lease gates the unpaired");
+	}, noResponder);
+
+	await test("non-strict presence still pairs and gates", async (cwd) => {
+		const paths = addSession(cwd, "pi-drifted", [HARNESS]);
+		fs.chmodSync(paths.presence, 0o644);
+		assert.equal(client.findPairedLiveSessions(cwd, HARNESS).length, 0, "strict pairing ignores it");
+		assert.equal(client.harnessAccess(cwd, HARNESS), "gated");
+	}, noResponder);
+
+	await test("invalid or missing session_id with live Pi is gated", async (cwd) => {
+		addSession(cwd, "pi-live", []);
+		assert.equal(client.harnessAccess(cwd, { harness: "claude", id: "../bad" }), "gated");
+		assert.equal(client.harnessAccess(cwd, null), "gated");
+		for (const session_id of ["../bad", undefined]) {
+			const edit = parseReadonlyHook(await runScript("pi-readonly-hook.js", cwd, { cwd, session_id, tool_name: "Edit", tool_input: {} }));
+			assert.equal(edit.hookSpecificOutput.permissionDecision, "deny", String(session_id));
+		}
+	}, noResponder);
+
+	await test("untrusted bridge dirs or unreadable sessions are gated", async (cwd) => {
+		const root = client.bridgePathsRoot(cwd);
+		fs.mkdirSync(root.sessions, { recursive: true, mode: 0o700 });
+		fs.chmodSync(root.root, 0o755);
+		assert.equal(client.harnessAccess(cwd, HARNESS), "gated", "non-private bridge root");
+		const edit = parseReadonlyHook(await runScript("pi-readonly-hook.js", cwd, { cwd, session_id: HARNESS.id, tool_name: "Edit", tool_input: {} }));
+		assert.equal(edit.hookSpecificOutput.permissionDecision, "deny");
+		fs.chmodSync(root.root, 0o700);
+		fs.chmodSync(root.sessions, 0o755);
+		assert.equal(client.harnessAccess(cwd, HARNESS), "gated", "non-private sessions dir");
+		fs.chmodSync(root.sessions, 0o700);
+		assert.equal(client.harnessAccess(cwd, HARNESS), "free", "private and empty");
+		const originalReaddir = fs.readdirSync;
+		fs.readdirSync = (dir, ...rest) => {
+			if (dir === root.sessions) throw new Error("EIO");
+			return originalReaddir(dir, ...rest);
+		};
+		try {
+			assert.equal(client.harnessAccess(cwd, HARNESS), "gated", "sessions read error fails closed");
+			assert.deepEqual(client.listSessions(cwd), [], "other callers keep the lenient scan");
+		} finally {
+			fs.readdirSync = originalReaddir;
+		}
+	}, noResponder);
+
+	await test("edit targets: ungated Pi project is writable; a gated cwd still blocks", async (cwd) => {
+		const outside = fs.mkdtempSync(path.join(os.tmpdir(), "pi-outside-"));
+		const target = fs.mkdtempSync(path.join(os.tmpdir(), "pi-target-"));
+		fs.mkdirSync(path.join(target, ".pi"), { recursive: true });
+		try {
+			const allowed = parseReadonlyHook(await runScript("pi-readonly-hook.js", outside, {
+				cwd: outside, session_id: HARNESS.id, tool_name: "Write", tool_input: { file_path: path.join(target, "note.txt") },
+			}, outside));
+			assert.deepEqual(allowed, {}, "target Pi project without live Pi is writable");
+			addSession(cwd, "pi-cwd-paired", [HARNESS]);
+			const denied = parseReadonlyHook(await runScript("pi-readonly-hook.js", cwd, {
+				cwd, session_id: HARNESS.id, tool_name: "Write", tool_input: { file_path: path.join(target, "note.txt") },
+			}, cwd));
+			assert.equal(denied.hookSpecificOutput.permissionDecision, "deny", "paired in cwd project, ungated target");
+			assert.ok(denied.systemMessage.includes(`Write is blocked in Pi project ${cwd}`), denied.systemMessage);
+		} finally {
+			fs.rmSync(outside, { recursive: true, force: true });
+			fs.rmSync(target, { recursive: true, force: true });
+		}
 	}, noResponder);
 
 	await test("malformed lease does not reject presence or bypass read-only", async (cwd) => {
@@ -519,10 +648,12 @@ async function main() {
 		};
 		try {
 			client.holdsBuildLease(cwd, HARNESS);
+			assert.equal(scans, 1, "holdsBuildLease reads the sessions directory once");
+			client.harnessAccess(cwd, HARNESS);
+			assert.equal(scans, 2, "harnessAccess reads the sessions directory once");
 		} finally {
 			fs.readdirSync = originalReaddir;
 		}
-		assert.equal(scans, 1, "holdsBuildLease reads the sessions directory once");
 	}, noResponder);
 
 	await test("another live session's writer claim denies the lease holder", async (cwd) => {
