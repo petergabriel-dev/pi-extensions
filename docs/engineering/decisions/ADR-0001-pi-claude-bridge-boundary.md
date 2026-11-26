@@ -3,7 +3,7 @@ id: ADR-0001
 title: Pi Claude Code bridge boundary
 status: Active
 date: 2026-05-26
-updated: 2026-10-30
+updated: 2026-11-26
 ---
 
 # ADR-0001: Pi Claude Code bridge boundary
@@ -12,20 +12,20 @@ updated: 2026-10-30
 
 - Pi remains source of truth for engineering docs validation, discussion notes, personal memory recall, and build handoff.
 - Project memory is engineering docs; personal cross-repo memory is indexed `~/.pi/memory/` per ADR-0016 and ADR-0017.
-- Claude Code is a read-only planning client for existing Pi projects unless its hook-supplied session identity holds a fresh Pi Build lease per ADR-0043.
+- Claude Code is a read-only planning client in a Pi project while it is gated (paired with a live Pi session there, or another session claims the writer; ADR-0056), unless its hook-supplied session identity holds a fresh Pi Build lease per ADR-0043. An ungated session uses Claude Code's own permissions.
 - Claude Code side talks to Pi through a small file protocol under `<project>/.pi/memory/bridge/` and imports no Pi internals.
 - The Pi bridge extension is the only Pi-coupled layer and reuses real sibling extension functions.
 - `capture_note` updates live discussion notes through the event bus and never writes retired memory queues.
 - `recall_memory` returns engineering docs, compact `~/.pi/memory/MEMORY.md` index, workflow prompts, and saved-plan context; it does not read retired private memory indexes. Since ADR-0054 the docs and index entries are query-ranked within a size budget, and the request lifecycle follows ADR-0054.
 - A live active Pi session is required for bridge use; bridge tools fail loudly when Pi is not running or bridge heartbeat is stale.
-- Without a matching lease, Claude Code mutation tools are denied in `.pi` projects and Bash is structurally sandboxed or denied closed; ADR-0043 defines the lease-scoped exception.
+- Without a matching lease, a gated Claude Code session has mutation tools denied and Bash structurally sandboxed or denied closed; ADR-0043 defines the lease-scoped exception.
 
 ## Why
 
 - Live Notes visibility is core user value: notes captured from Claude Code must appear in the active Pi session.
 - Project memory belongs in engineering docs so humans and non-Pi tools can read it.
 - Personal memory is host-loaded from an indexed markdown store, not extracted by model behavior.
-- Pi owns Build authorization, saved plans, and task progress; external harness mutation is allowed only under the lease in ADR-0043.
+- Pi owns Build authorization, saved plans, and task progress; a harness session Pi is directing mutates only under the lease in ADR-0043, and an unpaired session is outside Pi's direction (ADR-0056).
 - Fail-loud behavior prevents users from believing memory/notes/plans were captured when Pi was not active.
 - One active bridge session per project avoids duplicate file watchers processing the same request stream.
 
@@ -72,6 +72,7 @@ User-level Claude paths (command templates ship under `agent/harness-commands/cl
 - Good: `capture_note` remains live and visible without coupling to retired memory queues.
 - Good: `recall_memory` survives deletion of the retired memory subsystem.
 - Good: read-only enforcement is structural, not prompt-based.
+- Bad/risk: since ADR-0056 an unpaired Claude Code session in a Pi project writes under Claude Code's own permissions; read-only applies only while Pi is directing the session.
 - Good: core protocol tests can be separated from model compliance acceptance tests.
 - Bad/risk: users must keep Pi running/focused in the target project for v1.
 - Bad/risk: model compliance is still behavioral for Claude slash-command habits; acceptance must verify actual capture/save-plan tool use.
@@ -92,6 +93,7 @@ User-level Claude paths (command templates ship under `agent/harness-commands/cl
 - ADR-0019
 - ADR-0041
 - ADR-0043
+- ADR-0056
 
 ## Supersedes
 

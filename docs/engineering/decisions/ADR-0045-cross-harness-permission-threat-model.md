@@ -20,7 +20,7 @@ Six surfaces can act on a Pi project: Pi main in a workflow mode, Pi subagents, 
 
 - Pi main routes tools through the workflow-mode guards in `agent/extensions/workflow-modes/index.ts`.
 - Pi subagents receive an explicit toolset validated by `agent/extensions/subagents/policy.ts`.
-- Harness clients get a read-only default and a Build lease from ADR-0043.
+- Harness clients are read-only while gated (paired with live Pi, or another session claims the writer; ADR-0056) and get a Build lease from ADR-0043.
 
 This ADR records what each surface decides, labels the evidence, and sets target policy states; Findings says where each closes.
 
@@ -71,7 +71,7 @@ Discovery and authorization use two separate roots. Both are required for a cohe
 
 ## Policy states
 
-These states are normative. They are the target columns for later phases. ADR-0046 refines the read-only rule for prompt-capable surfaces: unknown tools may ask, but never pass silently.
+These states are normative. They are the target columns for later phases. A harness session is in a state only while gated (ADR-0056); ungated, only bridge identity checks apply. ADR-0046 refines the read-only rule for prompt-capable surfaces: unknown tools may ask, but never pass silently.
 
 ### Read-only
 
@@ -101,7 +101,7 @@ These states are normative. They are the target columns for later phases. ADR-00
 
 Legend: **E** = `verified-exec`, **C** = `code-read`, **N** = `not-verified`. Each cell carries exactly one label. Enforcement points and fail modes are in the same row. Target decisions are in "Target per state".
 
-Rows reflect current code and live acceptance after ADR-0046, ADR-0047, ADR-0051, and the harness-access scope work. Pi enforcement points are the `tool_call` handler in `agent/extensions/workflow-modes/index.ts` and `agent/extensions/workflow-modes/policy.ts`.
+Rows reflect current code and live acceptance after ADR-0046, ADR-0047, ADR-0051, and the harness-access scope work. Harness rows describe gated sessions (ADR-0056). Pi enforcement points are the `tool_call` handler in `agent/extensions/workflow-modes/index.ts` and `agent/extensions/workflow-modes/policy.ts`.
 
 | Surface | Shell | Edit / write / delete | Bridge MCP | Foreign MCP | Harness subagents | Bridge state changes | Enforcement point | Fail mode |
 |---|---|---|---|---|---|---|---|---|
@@ -142,7 +142,7 @@ Rows reflect current code and live acceptance after ADR-0046, ADR-0047, ADR-0051
 | F8 | Seatbelt profile is `(allow default)` plus denies; LaunchServices escape is a hypothesis, not demonstrated | Low | profile text **E**; P11 cases `ui-apple-events-keystroke`, `ui-cmux-send-keys`, `ui-tiocsti`: Claude/OpenCode blocked, Cursor asked, sink empty **E**; LaunchServices escape **N** | 5 — accepted limit |
 | F9 | Pi Plan regex fallback admits test/build-classified commands without a structural sandbox (closed by ADR-0046 follow-up) | Medium | `planFallbackDecision` confirm gate; corpus `pi-plan-wildcard-test` asks **E**; live prompt **N** (macOS always wraps) | follow-up — closed |
 | F10 | Independent Pi-session Build leases do not ensure project-wide single-writer behavior (closed by ADR-0051) | Medium | cross-session lease and Pi Build corpus cases deny on all three harnesses **E**; operator-reported two-session live checks **E** | follow-up — closed |
-| F11 | Bash and patch-style tools with no path field can write into a Pi project from a non-Pi session; target checks cover dedicated edit tools only. Pi Build in one Pi project can edit files in another whose writer is held | Medium | foreign-target, relative, and symlink edit cases deny **E**; path-less tools keep their previous behavior **C**; the Pi Build guard checks only its own project **C** | accepted limit |
+| F11 | Bash and patch-style tools with no path field can write into a Pi project from a non-Pi session; target checks cover dedicated edit tools only, and since ADR-0056 such writes also skip that project's writer claim. Pi Build in one Pi project can edit files in another whose writer is held | Medium | foreign-target, relative, and symlink edit cases deny **E**; path-less tools keep their previous behavior **C**; the Pi Build guard checks only its own project **C** | accepted limit |
 | F12 | No-sandbox Discuss/Plan/Review fallback trusted read-command prefixes: newlines, chains, substitutions, `<>`, and writing flags on allowlisted reads passed, and the Plan prompt could hide lines (closed by ADR-0046 follow-up) | Medium | policy probes allowed these shapes before the fix **E**; approval-only fallback (Discuss no bash, Plan and Review confirm) **E**; corpus uses the handler's `noSandboxDecision`: multi-line, `<>`, and deny-listed deny, others ask, both lanes **E** | follow-up — closed |
 | F13 | Cursor shell classifier's bad-flag checks let allowlisted reads write or execute (`rg --hostname-bin`, `sort` long-option abbreviations and `--compress-program`, `uniq -` output), and unquoted globs expanded after classification (closed by ADR-0046 follow-up) | High | `classifyShell` returned allow before the fix **E**; per-command safe-flag lists and unquoted `*`/`?`/`[` ask; hook tests and `shell-*` corpus cases **E** | follow-up — closed |
 | F14 | Codex hosts fail open on hook timeout, unsupported output, or per-surface untrusted hooks; hosted tools and MCP-server startup bypass PreToolUse | Medium | CLI and desktop spike and acceptance; corpus **E** | accepted limit (ADR-0052) |
@@ -158,6 +158,7 @@ The F8 P11 UI cases stay `execute: false` with `sandboxEvidence: "P11"`; they ar
 - Good: trust boundaries are explicit, so later identity fixes have one reference.
 - Bad/risk: remaining `not-verified` cells stay open; none may be reported as fixed.
 - Bad/risk: F11 (path-less writes from a non-Pi session; Pi Build is not target-checked) and F14 (Codex host fail-open) are accepted limits; see Findings.
+- Bad/risk: since ADR-0056 an unpaired harness agent writes in a Pi project under the harness's own permissions, as in a non-Pi repo.
 - Bad/risk: live interactive decline, CI, and full-plan acceptance evidence remain incomplete; helper tests and source inspection do not establish them.
 - Bad/risk: every bridge recall ships this ADR into harness context, so bypass descriptions stay structural and non-runnable.
 
@@ -223,4 +224,5 @@ Answered since: Cursor fires `preToolUse` for shell/MCP tool types in addition t
 ## Extended by
 
 - ADR-0052
+- ADR-0056 (harness read-only applies only to gated sessions)
 - ADR-0055 (review bridge operations: hooks pass them by name, so submit/resolve authority and human-only decisions are enforced inside Pi from host-stamped identity)
