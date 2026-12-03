@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /*
  * Cursor hook for Pi projects. Zero Pi imports.
- * Enforces read-only client behavior for any Cursor workspace under a .pi marker.
+ * In a Cursor workspace under a .pi marker, a conversation is read-only (outside its Build lease) only
+ * while it is paired with a live Pi session there or another live session claims the writer;
+ * otherwise Cursor's own permissions apply (ADR-0056). Pi bridge MCP identity is always enforced.
  */
 
 const fs = require("node:fs");
@@ -430,12 +432,24 @@ function preToolUseTargetDecision(input, location) {
 	}
 	if (targetRoots.size === 0) return null;
 	const conversationId = input.conversation_id;
+	let leased = false;
 	for (const targetRoot of targetRoots) {
-		if (bridgeClient.isSafeId(conversationId)
-			&& bridgeClient.holdsBuildLease(targetRoot, { harness: "cursor", id: conversationId })) continue;
+		const access = bridgeClient.harnessAccess(targetRoot, { harness: "cursor", id: conversationId });
+		if (access === "lease") leased = true;
+		if (access !== "gated") continue;
 		return deny(`${toolType(input)} is blocked: target is in Pi project ${targetRoot}, and this session has no Build lease there. ${nextStep(targetRoot, conversationId, `Request a Build lease with /pi-build in ${targetRoot}, then approve it in Pi with /build-lease approve.`)}`);
 	}
-	return allow();
+	// Ungated targets defer to the cwd decision (null), so a gated session cannot write through them.
+	return leased ? allow() : null;
+}
+
+// "lease", "gated", or "free" for this conversation in projectRoot; lookup errors keep the read-only classifier.
+function sessionAccess(projectRoot, conversationId) {
+	try {
+		return require("../claude-bridge-client/pi-bridge-mcp.js").harnessAccess(projectRoot, { harness: "cursor", id: conversationId });
+	} catch {
+		return "gated";
+	}
 }
 
 // Another session's writer claim wins over the generic next step: a lease request
@@ -459,16 +473,11 @@ function handle(input) {
 		if (target) return target;
 	}
 	if (!projectRoot) return allow();
-	if (event === "beforeShellExecution" || event === "preToolUse") {
-		try {
-			const bridgeClient = require("../claude-bridge-client/pi-bridge-mcp.js");
-			const conversationId = input.conversation_id;
-			if (bridgeClient.isSafeId(conversationId)
-				&& bridgeClient.holdsBuildLease(projectRoot, { harness: "cursor", id: conversationId })) return allow();
-		} catch {
-			// Lease lookup errors retain today's read-only classifier.
-		}
-	}
+	const access = sessionAccess(projectRoot, input.conversation_id);
+	// Bridge MCP identity is checked whether or not this conversation is gated.
+	const bridgeMcp = event === "beforeMCPExecution" && PI_BRIDGE_SERVERS.has(serverName(input));
+	if (access === "free" && !bridgeMcp) return allow();
+	if (access === "lease" && (event === "beforeShellExecution" || event === "preToolUse")) return allow();
 	if (event === "beforeShellExecution") {
 		const classified = classifyShell(commandFromInput(input));
 		if (classified.permission === "allow") return allow();

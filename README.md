@@ -1,6 +1,6 @@
 # Pi Extensions
 
-This workspace prepares `@lopezpetergabriel/pi-extensions@0.15.1`, a Pi package and source workspace containing twelve extensions, 23 skills, and two bundled agent definitions. The repository is source for the package, not a separate Pi home: Pi continues to own authentication, settings, models, sessions, and personal memory.
+This workspace prepares `@lopezpetergabriel/pi-extensions@0.16.0`, a Pi package and source workspace containing twelve extensions, 23 skills, and two bundled agent definitions. The repository is source for the package, not a separate Pi home: Pi continues to own authentication, settings, models, sessions, and personal memory.
 
 ## Requirements
 
@@ -16,13 +16,13 @@ This workspace prepares `@lopezpetergabriel/pi-extensions@0.15.1`, a Pi package 
 Install globally, for one project, or temporarily:
 
 ```bash
-pi install npm:@lopezpetergabriel/pi-extensions@0.15.1
-pi install -l npm:@lopezpetergabriel/pi-extensions@0.15.1   # this project only
-pi -e npm:@lopezpetergabriel/pi-extensions@0.15.1           # temporary try
+pi install npm:@lopezpetergabriel/pi-extensions@0.16.0
+pi install -l npm:@lopezpetergabriel/pi-extensions@0.16.0   # this project only
+pi -e npm:@lopezpetergabriel/pi-extensions@0.16.0           # temporary try
 pi list
 ```
 
-These install commands pin `@0.15.1`. Upgrade an installed package to the latest release with:
+These install commands pin `@0.16.0`. Upgrade an installed package to the latest release with:
 
 ```bash
 pi update npm:@lopezpetergabriel/pi-extensions
@@ -33,7 +33,7 @@ Remove it with `pi remove npm:@lopezpetergabriel/pi-extensions`. A bare `pi upda
 ### Install from Git
 
 ```bash
-pi install git:github.com/petergabriel-dev/pi-extensions@v0.15.1
+pi install git:github.com/petergabriel-dev/pi-extensions@v0.16.0
 ```
 
 After installing the package, start Pi interactively and run `/harness`. Choose Claude, Cursor, OpenCode, or Codex, select **Install / repair**, review the preview, then confirm. This manages package-owned bridge config, `pi-*` commands, and all 23 package-skill directory links in harness-specific roots; consumers do not hand-merge settings or create symlinks. Foreign skill destinations are preserved; `/harness` does not export to `~/.agents/skills`. In `.pi` projects, Claude no-lease Bash is Seatbelt-sandboxed on macOS and denied closed on other platforms. Cursor's fail-closed hooks can block tools globally if the package is removed first; run `/harness`, choose Cursor → **Uninstall**, then `pi remove`.
@@ -46,7 +46,7 @@ Install `ccc` separately before using `ccc_search`; verify it with `ccc --versio
 
 ## Build leases
 
-Claude Code, Cursor, OpenCode, and Codex stay read-only in a `.pi` project until you approve a Build lease in Pi:
+Claude Code, Cursor, OpenCode, and Codex are read-only in a `.pi` project only while Pi is directing them: the session is paired with a live Pi session there (for example after `/pi-discuss`), or another Pi session is in Build or holds a lease. Otherwise they use their own permissions, so plain harness use and headless tools such as Open Design work without Pi. A paired session writes once you approve a Build lease in Pi:
 
 1. Save a plan in Pi and keep Pi out of Build mode.
 2. In the harness, run `/pi-build` (`$pi-build` in Codex). The first request stops with `build_lease_pending` and a short id such as `claude:1a2b3c4d`.
@@ -57,6 +57,8 @@ Claude Code, Cursor, OpenCode, and Codex stay read-only in a `.pi` project until
 - The lease also ends when the holder switches to `/pi-discuss` or `/pi-plan`, unpairs, or Pi enters Build, and when the plan is cleared, switched, or completed. Commit before the final task tick, because completing the plan releases the lease.
 - One writer per project: while another live Pi session in the same project is in Build or holds a lease, new requests, approvals, task ticks, `/mode build`, and Pi Build tools other than reads (including starting or steering subagents) are refused with a message naming that session. Release it there with `/build-lease release` or by leaving Build; a session that quits stops counting within about five seconds.
 - Pi Off is not guarded and never takes the writer.
+- Pairing follows Pi: when Pi quits or crashes, its sessions are unpaired within about five seconds. A paired session's shell cannot signal Pi or any other process outside its sandbox.
+- Claude `/pi-*` commands run only when you type them; the model cannot run them on its own.
 - Codex's own sandbox keeps `.git` read-only, so commits from `$pi-build` need Codex approval: accept the desktop prompt, or choose an approval mode with `/permissions` in the CLI. `codex exec` cannot commit.
 - After upgrading the package, rerun `/harness` → **Install / repair** so harness hooks use the current checks.
 

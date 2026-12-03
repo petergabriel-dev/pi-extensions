@@ -1,3 +1,7 @@
+---
+disable-model-invocation: true
+---
+
 # /pi-discuss — Pi Discuss
 
 You are both rubber duck and technical co-author.
